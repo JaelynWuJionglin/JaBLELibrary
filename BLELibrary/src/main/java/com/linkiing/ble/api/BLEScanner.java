@@ -14,6 +14,8 @@ import android.os.Looper;
 import android.os.ParcelUuid;
 import android.text.TextUtils;
 
+import androidx.annotation.RequiresPermission;
+
 import com.linkiing.ble.BLEDevice;
 import com.linkiing.ble.BLEUtils;
 import com.linkiing.ble.callback.BLEScanDeviceCallback;
@@ -159,7 +161,12 @@ public class BLEScanner extends ScanCallback implements BackstageUtils.Backstage
      */
     public BLEScanner setFilterRecord(List<byte[]> filterRecord) {
         this.FILTER_RECORD.clear();
-        this.FILTER_RECORD.addAll(filterRecord);
+        for (int i = 0; i < filterRecord.size(); i++) {
+            byte[] bytes = filterRecord.get(i);
+            if (bytes.length > 0) {
+                this.FILTER_RECORD.add(bytes);
+            }
+        }
         return this;
     }
 
@@ -277,7 +284,7 @@ public class BLEScanner extends ScanCallback implements BackstageUtils.Backstage
      */
     public BLEDevice getBLEDevice(String macAddress) {
         for (BLEDevice dev : deviceList) {
-            if (dev.getDeviceMac().equals(macAddress)) {
+            if ( BLEUtils.macSame(dev.getDeviceMac(),macAddress)) {
                 return dev;
             }
         }
@@ -365,6 +372,7 @@ public class BLEScanner extends ScanCallback implements BackstageUtils.Backstage
         }
     }
 
+    @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
     @Override
     public void onScanResult(int callbackType, ScanResult result) {
         if (!isStart) {
@@ -437,13 +445,9 @@ public class BLEScanner extends ScanCallback implements BackstageUtils.Backstage
             devData = getBLEDevice(address);
             if (devData != null) {
                 //扫描到相同的设备,更新数据
-//                devData.setRssi(result.getRssi());
-//                devData.setScanRecord(result.getScanRecord().getBytes());
-//                devData.setParcelUuids(result.getScanRecord().getServiceUuids());
-//                devData.setDevice(device);
-//                devData.setDeviceName(name);
                 devData.setData(device, result.getScanRecord().getBytes(), result.getScanRecord().getServiceUuids(), result.getRssi());
                 if (System.currentTimeMillis() - callBackTime > SEND_VALUE_TIME) {
+                    callBackTime = System.currentTimeMillis();
                     sendDevData(devData);
                 }
             } else {
@@ -551,7 +555,6 @@ public class BLEScanner extends ScanCallback implements BackstageUtils.Backstage
         for (BLEScanDeviceCallback scanDeviceCallback : bleScanDeviceCallbackList) {
             if (scanDeviceCallback != null) {
                 scanDeviceCallback.onScanDevice(bleDevice);
-                callBackTime = System.currentTimeMillis();
             }
         }
     }

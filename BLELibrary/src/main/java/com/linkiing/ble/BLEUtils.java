@@ -1,5 +1,6 @@
 package com.linkiing.ble;
 
+import android.Manifest;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothGatt;
@@ -8,6 +9,8 @@ import android.bluetooth.BluetoothGattDescriptor;
 import android.bluetooth.BluetoothGattService;
 import android.bluetooth.BluetoothManager;
 import android.bluetooth.BluetoothProfile;
+
+import androidx.annotation.RequiresPermission;
 
 import com.linkiing.ble.api.BLEManager;
 import com.linkiing.ble.log.LOGUtils;
@@ -62,6 +65,7 @@ public class BLEUtils {
     /**
      * 打开通知
      */
+    @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
     public static Boolean enableCharacteristicNotification(BluetoothGatt gatt, String servicesUUID, String characteristicUUID) {
         if (gatt == null){
             LOGUtils.e("Error! enableLostNordic() gatt == null");
@@ -88,6 +92,7 @@ public class BLEUtils {
     /**
      * 关闭通知
      */
+    @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
     public static Boolean disableCharacteristicNotification(BluetoothGatt gatt, String servicesUUID, String characteristicUUID) {
         if (gatt == null){
             LOGUtils.e("Error! enableLostNordic() gatt == null");
@@ -111,6 +116,7 @@ public class BLEUtils {
      * 设备是否连接
      * @param device 蓝牙设备对象
      */
+    @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
     public static boolean isBLEConnected(BluetoothDevice device) {
         if (device == null) {
             LOGUtils.e("BLEDevices isConnect() device==null");
@@ -125,4 +131,23 @@ public class BLEUtils {
         }
         return false;
     }
+
+    /**
+     * 比较两个 MAC 地址是否相同
+     * @param mac1 第一个 MAC 地址
+     * @param mac2 第二个 MAC 地址
+     * @return 如果相同返回 true，否则 false
+     */
+    public static boolean macSame(String mac1, String mac2) {
+        if (mac1 == null || mac2 == null) {
+            return false;
+        }
+
+        // 标准化：转大写，移除所有非十六进制字符（如 : - .）
+        String normalizedMac1 = mac1.replace(":", "").replace("-", "").toUpperCase(Locale.ENGLISH).trim();
+        String normalizedMac2 = mac2.replace(":", "").replace("-", "").toUpperCase(Locale.ENGLISH).trim();
+
+        return normalizedMac1.equals(normalizedMac2);
+    }
+
 }

@@ -1,5 +1,6 @@
 package com.linkiing.test.tool.utlis
 
+import android.text.TextUtils
 import java.util.Locale
 import kotlin.experimental.and
 
@@ -126,6 +127,9 @@ object ByteUtils {
      * hex string转byte[]
      */
     fun hexStringToBytes(hex: String): ByteArray {
+        if (TextUtils.isEmpty(hex)) {
+            return byteArrayOf()
+        }
         val len = hex.length / 2
         val result = ByteArray(len)
         val aChar = hex.toCharArray()
