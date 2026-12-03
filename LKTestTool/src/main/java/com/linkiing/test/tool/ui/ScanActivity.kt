@@ -280,6 +280,7 @@ class ScanActivity : BaseActivity<ActivityScanBinding>(), BLEScanDeviceCallback,
         binding.topItem.tvListNumber.text = "Num:${adapter.itemCount}"
     }
 
+    @SuppressLint("SetTextI18n")
     private fun clearItem() {
         adapter.clearItem()
         binding.topItem.tvListNumber.text = "Num:${adapter.itemCount}"

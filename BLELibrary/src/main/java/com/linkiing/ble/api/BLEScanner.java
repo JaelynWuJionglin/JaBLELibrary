@@ -6,6 +6,7 @@ import android.bluetooth.BluetoothDevice;
 import android.bluetooth.le.BluetoothLeScanner;
 import android.bluetooth.le.ScanCallback;
 import android.bluetooth.le.ScanFilter;
+import android.bluetooth.le.ScanRecord;
 import android.bluetooth.le.ScanResult;
 import android.bluetooth.le.ScanSettings;
 import android.os.Build;
@@ -13,6 +14,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelUuid;
 import android.text.TextUtils;
+import android.util.Log;
 
 import androidx.annotation.RequiresPermission;
 
@@ -39,6 +41,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
  */
 public class BLEScanner extends ScanCallback implements BackstageUtils.BackstageListener {
     private volatile static BLEScanner instance = null;
+    //统一日志TAG，用类名动态生成，避免在消息文本中重复书写"BLEScanner"字面量
+    private static final String TAG = BLEScanner.class.getSimpleName();
     //相同设备发送间隔
     private static final long SEND_VALUE_TIME = 500;
     private final CopyOnWriteArrayList<BLEScanDeviceCallback> bleScanDeviceCallbackList = new CopyOnWriteArrayList<>();
@@ -60,31 +64,34 @@ public class BLEScanner extends ScanCallback implements BackstageUtils.Backstage
     //自定义过滤
     private BLEScannerFilterCallback bleScannerFilterCallback;
     //是否真正扫描
-    private boolean isScanning = false;
-    private boolean isNeedStop = true;
+    private volatile boolean isScanning = false;
+    private volatile boolean isNeedStop = true;
     private long startTime = 0;
     //默认扫描持续时间
     private long SCAN_TIME = 10 * 1000;
-    //仿止callback太过频繁
+    private static final long MAX_CONTINUOUS_SCAN_TIME = 5 * 60 * 1000;
     private long callBackTime = 0;
-    private boolean isStart = false;
+    private volatile boolean isStart = false;
     private boolean backstageChangeScanning = false;
     private boolean isBackstageStop = false;
+    private final Object deviceListLock = new Object();
     private final List<BLEDevice> deviceList = new ArrayList<>();
 
     private BLEScanner() {
         mBluetoothAdapter = BLEManager.getInstance().getBluetoothAdapter();
         BackstageUtils.getInstance().addBackstageListener(this);
-        mBluetoothLeScanner = mBluetoothAdapter.getBluetoothLeScanner();
+        if (mBluetoothAdapter != null) {
+            mBluetoothLeScanner = mBluetoothAdapter.getBluetoothLeScanner();
+        }
     }
 
-    /**
-     * 单利模式（线程安全）
-     * 此类使用单利模式，是保证开启扫描和结束扫描的Runnable对象唯一。
-     */
     public static BLEScanner getInstance() {
         if (instance == null) {
-            instance = new BLEScanner();
+            synchronized (BLEScanner.class) {
+                if (instance == null) {
+                    instance = new BLEScanner();
+                }
+            }
         }
         return instance;
     }
@@ -126,8 +133,6 @@ public class BLEScanner extends ScanCallback implements BackstageUtils.Backstage
 
     /**
      * 设置过滤mac地址
-     *
-     * @param macStr 过滤的mac字符串
      */
     public BLEScanner setFilterMacStr(String macStr) {
         this.FILTER_MAC_STR = macStr.toUpperCase(Locale.ENGLISH);
@@ -136,8 +141,6 @@ public class BLEScanner extends ScanCallback implements BackstageUtils.Backstage
 
     /**
      * 设置过滤名称字符串
-     *
-     * @param str 过滤名称字符串
      */
     public BLEScanner setFilterNameStr(String str) {
         this.FILTER_NAME_STR = str;
@@ -146,8 +149,6 @@ public class BLEScanner extends ScanCallback implements BackstageUtils.Backstage
 
     /**
      * 设置过滤ServiceUuid字符串
-     *
-     * @param str 过滤ServiceUuid字符串
      */
     public BLEScanner setFilterServiceUuid(String str) {
         this.FILTER_SERVICE_UUID_STR = str.toUpperCase(Locale.ENGLISH);
@@ -156,14 +157,15 @@ public class BLEScanner extends ScanCallback implements BackstageUtils.Backstage
 
     /**
      * 设置广播包过滤
-     *
-     * @param filterRecord bytes
      */
     public BLEScanner setFilterRecord(List<byte[]> filterRecord) {
+        if (filterRecord == null) {
+            return this;
+        }
         this.FILTER_RECORD.clear();
         for (int i = 0; i < filterRecord.size(); i++) {
             byte[] bytes = filterRecord.get(i);
-            if (bytes.length > 0) {
+            if (bytes != null && bytes.length > 0) {
                 this.FILTER_RECORD.add(bytes);
             }
         }
@@ -172,8 +174,6 @@ public class BLEScanner extends ScanCallback implements BackstageUtils.Backstage
 
     /**
      * 设置过滤信号强度等级
-     *
-     * @param rssi 信号强度
      */
     public BLEScanner setFilterRssi(int rssi) {
         this.FILTER_RSSI_LEVEL = BLEUtils.getRssiLevel(rssi);
@@ -182,8 +182,6 @@ public class BLEScanner extends ScanCallback implements BackstageUtils.Backstage
 
     /**
      * 设置自定义过滤规则
-     *
-     * @param bleScannerFilterCallback 过滤接口
      */
     public void setBLEScannerFilterCallback(BLEScannerFilterCallback bleScannerFilterCallback) {
         this.bleScannerFilterCallback = bleScannerFilterCallback;
@@ -203,18 +201,15 @@ public class BLEScanner extends ScanCallback implements BackstageUtils.Backstage
 
     /**
      * 开始扫描设备
-     *
-     * @param nowScan 是否立即开启扫描，不判断扫描状态。
-     *                （在重启蓝牙开关的时候应该是true，否则是false）
      */
     public void startScan(boolean nowScan) {
-        LOGUtils.d("startScan()  FILTER_NAME_STR:" + FILTER_NAME_STR
+        logD("startScan()  nowScan:" + nowScan
+                + " isScanning:" + isScanning
+                + " FILTER_NAME_STR:" + FILTER_NAME_STR
                 + " FILTER_MAC_STR:" + FILTER_MAC_STR
                 + " FILTER_SERVICE_UUID_STR:" + FILTER_SERVICE_UUID_STR
                 + " FILTER_RSSI_LEVEL:" + FILTER_RSSI_LEVEL
                 + " FILTER_RECORD:" + FILTER_RECORD.size());
-
-        LOGUtils.d("startScan()  nowScan:" + nowScan + " isScanning:" + isScanning);
 
         devListClear();
         isStart = true;
@@ -223,7 +218,6 @@ public class BLEScanner extends ScanCallback implements BackstageUtils.Backstage
             isNeedStop = false;
         } else {
             long delayedTime = MIN_SCAN_TIME - (System.currentTimeMillis() - startTime);
-            LOGUtils.v("==============> delayedTime:" + delayedTime);
             handler.removeCallbacks(runnableStart);
             handler.postDelayed(runnableStart, Math.max(200, delayedTime));
             isNeedStop = true;
@@ -239,38 +233,38 @@ public class BLEScanner extends ScanCallback implements BackstageUtils.Backstage
      * 结束扫描设备
      */
     public void stopScan() {
-        stopScan(1, false);
+        stopScan(1);
     }
 
     /**
      * stopAndClear
      */
     public void stopAndClear() {
-        stopScan(2, false);
+        stopScan(2);
         devListClear();
     }
 
     /**
      * 获取所有扫描到的设备列表，不重复
-     * (包含已经连接的设备)
-     *
-     * @return deviceList
+     * 返回副本，避免外部修改导致并发异常
      */
     public List<BLEDevice> getAllDevList() {
-        return deviceList;
+        synchronized (deviceListLock) {
+            return new ArrayList<>(deviceList);
+        }
     }
 
     /**
      * 获取所有扫描到的设备列表，不重复
      * （不包含已连接设备）
-     *
-     * @return deviceList
      */
     public List<BLEDevice> getAllNotConnectDevList() {
         List<BLEDevice> list = new ArrayList<>();
-        for (BLEDevice device : deviceList) {
-            if (!device.isConnected()) {
-                list.add(device);
+        synchronized (deviceListLock) {
+            for (BLEDevice device : deviceList) {
+                if (!device.isConnected()) {
+                    list.add(device);
+                }
             }
         }
         return list;
@@ -278,53 +272,43 @@ public class BLEScanner extends ScanCallback implements BackstageUtils.Backstage
 
     /**
      * 根据mac地址获取 BLEDevice
-     *
-     * @param macAddress mac地址
-     * @return BLEDevice
      */
     public BLEDevice getBLEDevice(String macAddress) {
-        for (BLEDevice dev : deviceList) {
-            if ( BLEUtils.macSame(dev.getDeviceMac(),macAddress)) {
-                return dev;
-            }
+        synchronized (deviceListLock) {
+            return getBLEDeviceInternal(macAddress);
         }
-        return null;
     }
 
     /**
      * 修改BLEDevice 蓝牙名
-     *
-     * @param macAddress mac地址
-     * @param newName    要改的名字
      */
     public void updateBLEDeviceName(String macAddress, String newName) {
         if (newName == null) {
             newName = "";
         }
-        for (BLEDevice dev : deviceList) {
-            if (dev.getDeviceMac().equals(macAddress)) {
-                dev.setDeviceName(newName);
-                break;
+        synchronized (deviceListLock) {
+            for (BLEDevice dev : deviceList) {
+                if (BLEUtils.macSame(dev.getDeviceMac(), macAddress)) {
+                    dev.setDeviceName(newName);
+                    break;
+                }
             }
         }
     }
 
     /**
      * addBLEDevice
-     *
-     * @param bleDevice BLEDevice
      */
     public void addBLEDevice(BLEDevice bleDevice) {
         if (bleDevice != null && !TextUtils.isEmpty(bleDevice.getDeviceMac())) {
-            synchronized (deviceList) {
+            synchronized (deviceListLock) {
                 Iterator<BLEDevice> iterator = deviceList.iterator();
                 while (iterator.hasNext()) {
                     BLEDevice bean = iterator.next();
                     if (bean != null
                             && !TextUtils.isEmpty(bean.getDeviceMac())
-                            && bean.getDeviceMac().equals(bleDevice.getDeviceMac())) {
+                            && BLEUtils.macSame(bean.getDeviceMac(), bleDevice.getDeviceMac())) {
                         iterator.remove();
-
                         break;
                     }
                 }
@@ -334,42 +318,21 @@ public class BLEScanner extends ScanCallback implements BackstageUtils.Backstage
     }
 
     /**
-     * 清空设备列表，已连接设备不清除
+     * 清空设备列表，已连接设备不清除。
+     * 同时检测连续扫描是否超时，超时则主动 stop + start 一次，重置系统扫描状态，
+     * 解决部分手机长时间连续扫描后 onScanResult 回调变慢的问题。
      */
     public void devListClear() {
-        Iterator<BLEDevice> iterator = deviceList.iterator();
-        while (iterator.hasNext()) {
-            BLEDevice bleDevice = iterator.next();
-            if (!bleDevice.isConnected() && !bleDevice.isConnecting()) {
-                iterator.remove();
-            }
-        }
-    }
-
-    private void stopScan(int code, boolean isNow) {
-        LOGUtils.d("stopScan()  isScanning:" + isScanning + "  isNow:" + isNow + "  code:" + code);
-        isStart = false;
-        handler.removeCallbacks(runnableStart);
-        handler.removeCallbacks(runnableStop);
-        if (mBluetoothAdapter == null) {
-            return;
-        }
-        if (!mBluetoothAdapter.isEnabled()) {
-            return;
-        }
-        if (isNow) {
-            isScan(false, 0);
-        } else {
-            if (isScanning) {
-                long delayedTime = MIN_SCAN_TIME - (System.currentTimeMillis() - startTime);
-                if (delayedTime > 0) {
-                    isNeedStop = true;
-                    handler.postDelayed(runnableStop, delayedTime + 100);
-                } else {
-                    isScan(false, 1);
+        synchronized (deviceListLock) {
+            Iterator<BLEDevice> iterator = deviceList.iterator();
+            while (iterator.hasNext()) {
+                BLEDevice bleDevice = iterator.next();
+                if (!bleDevice.isConnected() && !bleDevice.isConnecting()) {
+                    iterator.remove();
                 }
             }
         }
+        checkAndResetContinuousScan();
     }
 
     @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
@@ -379,38 +342,37 @@ public class BLEScanner extends ScanCallback implements BackstageUtils.Backstage
             return;
         }
         if (result == null) {
-            LOGUtils.e("BLEScanner error! onScanResult result==null");
+            logE("onScanResult error! result==null");
             return;
         }
-        if (result.getScanRecord() == null) {
-            LOGUtils.e("BLEScanner error! onScanResult result.getScanRecord()==null");
+        ScanRecord record = result.getScanRecord();
+        if (record == null) {
+            logE("onScanResult error! result.getScanRecord()==null");
             return;
         }
-        byte[] scanRecord = result.getScanRecord().getBytes();
+        byte[] scanRecord = record.getBytes();
         if (scanRecord == null) {
-            LOGUtils.e("BLEScanner error! onScanResult result.getScanRecord()==null");
+            logE("onScanResult error! record.getBytes()==null");
             return;
         }
-//        LOGUtils.v("name:" + result.getDevice().getName() + " scanRecord:" + ByteUtils.toHexString(scanRecord,","));
         if (!recordFilters(scanRecord)) {
             return;
         }
         BluetoothDevice device = result.getDevice();
         if (device == null) {
-            LOGUtils.e("BLEScanner error! onScanResult device==null");
+            logE("onScanResult error! device==null");
             return;
         }
         String address = device.getAddress();
         if (address == null) {
-            LOGUtils.e("BLEScanner error! onScanResult address==null");
+            logE("onScanResult error! address==null");
             return;
         }
         if (address.length() != 17) {
-            LOGUtils.e("BLEScanner error! onScanResult address.length()!=17  ==> " + address);
+            logE("onScanResult error! address.length()!=17  ==> " + address);
             return;
         }
         if (!TextUtils.isEmpty(FILTER_MAC_STR) && !ByteUtils.macAddressSame(FILTER_MAC_STR, address)) {
-            //LOGUtils.e("BLEScanner error! onScanResult macAddressSame false!  ==> " + FILTER_MAC_STR + "|" + address);
             return;
         }
         String name = device.getName();
@@ -418,53 +380,58 @@ public class BLEScanner extends ScanCallback implements BackstageUtils.Backstage
             name = "";
         }
         if (!nameFilters(name)) {
-            //LOGUtils.e("------ nameFilters ------");
             return;
         }
-        if (!serviceUuidFilters(result.getScanRecord().getServiceUuids())) {
+        if (!serviceUuidFilters(record.getServiceUuids())) {
             return;
         }
         if (!rssiLevelFilters(result.getRssi())) {
-            //LOGUtils.e("------ rssiLevelFilters ------");
             return;
         }
         if (bleScannerFilterCallback != null) {
             if (!bleScannerFilterCallback.isFilter(name, scanRecord, result.getRssi())) {
-                //LOGUtils.e("------ bleScannerFilterCallback ------");
                 return;
             }
         }
-//        LOGUtils.v("name:" + device.getName() + " address:" + address);
-        BLEDevice devData = null;
-        if (deviceList.isEmpty()) {
-            devData = new BLEDevice();
-            devData.setData(device, result.getScanRecord().getBytes(), result.getScanRecord().getServiceUuids(), result.getRssi());
-            deviceList.add(devData);
-            sendDevData(devData);
-        } else {
-            devData = getBLEDevice(address);
+
+        BLEDevice devData;
+        boolean needSend = false;
+
+        // 将查找和更新/添加操作放在同一个同步块中，保证原子性，防止重复添加
+        synchronized (deviceListLock) {
+            devData = getBLEDeviceInternal(address);
             if (devData != null) {
                 //扫描到相同的设备,更新数据
-                devData.setData(device, result.getScanRecord().getBytes(), result.getScanRecord().getServiceUuids(), result.getRssi());
-                if (System.currentTimeMillis() - callBackTime > SEND_VALUE_TIME) {
-                    callBackTime = System.currentTimeMillis();
-                    sendDevData(devData);
+                devData.setData(device, scanRecord, record.getServiceUuids(), result.getRssi());
+                long now = System.currentTimeMillis();
+                if (now - callBackTime > SEND_VALUE_TIME) {
+                    callBackTime = now;
+                    needSend = true;
                 }
             } else {
+                //扫描到新设备,加入列表
                 devData = new BLEDevice();
-                devData.setData(device, result.getScanRecord().getBytes(), result.getScanRecord().getServiceUuids(), result.getRssi());
+                devData.setData(device, scanRecord, record.getServiceUuids(), result.getRssi());
                 deviceList.add(devData);
-                sendDevData(devData);
+                needSend = true;
             }
+        }
+
+        //回调放到锁外执行，缩短持锁时间
+        if (needSend) {
+            sendDevData(devData);
         }
     }
 
     @Override
     public void onScanFailed(int errorCode) {
         super.onScanFailed(errorCode);
-        LOGUtils.e("BLEScanner error! onScanFailed errorCode = " + errorCode);
+        logE("onScanFailed errorCode = " + errorCode);
         if (errorCode == ScanCallback.SCAN_FAILED_SCANNING_TOO_FREQUENTLY) {
-            LOGUtils.e("Error！扫描过于频繁。");
+            //系统限制30秒内最多启动5次扫描，延时后自动重试（runnableStart 内部会校验 isStart）
+            logE("扫描过于频繁，" + MIN_SCAN_TIME + "ms后自动重试");
+            handler.removeCallbacks(runnableStart);
+            handler.postDelayed(runnableStart, MIN_SCAN_TIME);
         } else if (errorCode == ScanCallback.SCAN_FAILED_ALREADY_STARTED) {
             isScan(false, 2);
             startScan(false);
@@ -476,14 +443,82 @@ public class BLEScanner extends ScanCallback implements BackstageUtils.Backstage
         super.onBatchScanResults(results);
     }
 
+    @Override
+    public void onBackstageChange(boolean isBackstage) {
+        logD("onBackstageChange  isBackstage:" + isBackstage
+                + "  isScanning:" + isScanning
+                + "  backstageChangeScanning:" + backstageChangeScanning);
+        if (isBackstage) {
+            //App退到后台，停止搜索设备
+            backstageChangeScanning = isScanning;
+            if (isScanning) {
+                stopScan(3);
+                isBackstageStop = true;
+            }
+        } else {
+            //从后台回到前台
+            if (isBackstageStop) {
+                isBackstageStop = false;
+                startScan(false);
+            }
+        }
+    }
+
+    /**
+     * 根据mac地址查找设备，调用前必须已持有 deviceListLock
+     */
+    private BLEDevice getBLEDeviceInternal(String macAddress) {
+        for (BLEDevice dev : deviceList) {
+            if (BLEUtils.macSame(dev.getDeviceMac(), macAddress)) {
+                return dev;
+            }
+        }
+        return null;
+    }
+
+    private void checkAndResetContinuousScan() {
+        if (!isStart || !isScanning || !isContinuousScanTimeout()) {
+            return;
+        }
+        logI("连续扫描已超过 " + (MAX_CONTINUOUS_SCAN_TIME / 60000) + " 分钟未停止，主动 stop + start 重置系统扫描状态");
+        isScan(false, 5);
+        handler.removeCallbacks(runnableStart);
+        handler.removeCallbacks(runnableStop);
+        handler.postDelayed(runnableStart, MIN_SCAN_TIME);
+    }
+
+    private boolean isContinuousScanTimeout() {
+        return isScanning && startTime > 0
+                && (System.currentTimeMillis() - startTime) >= MAX_CONTINUOUS_SCAN_TIME;
+    }
+
+    private void stopScan(int code) {
+        logD("stopScan()  isScanning:" + isScanning + "  code:" + code);
+        isStart = false;
+        handler.removeCallbacks(runnableStart);
+        handler.removeCallbacks(runnableStop);
+        if (mBluetoothAdapter == null || !mBluetoothAdapter.isEnabled()) {
+            //蓝牙关闭或不可用时系统扫描已失效，直接复位状态，防止 isScanning 残留为 true
+            isScanning = false;
+            backstageChangeScanning = false;
+            return;
+        }
+        if (isScanning) {
+            long delayedTime = MIN_SCAN_TIME - (System.currentTimeMillis() - startTime);
+            if (delayedTime > 0) {
+                isNeedStop = true;
+                handler.postDelayed(runnableStop, delayedTime + 100);
+            } else {
+                isScan(false, 1);
+            }
+        }
+    }
+
     /**
      * 名称过滤
-     *
-     * @param devName 过滤名称字符串
      */
     private boolean nameFilters(String devName) {
         if (FILTER_NAME_STR.isEmpty()) {
-            //过滤字符串为空，则不过滤设备
             return true;
         } else {
             if (devName.isEmpty()) {
@@ -495,12 +530,9 @@ public class BLEScanner extends ScanCallback implements BackstageUtils.Backstage
 
     /**
      * ServiceUuid过滤
-     *
-     * @param parcelUuids 过滤ServiceUuid列表
      */
     private boolean serviceUuidFilters(List<ParcelUuid> parcelUuids) {
         if (FILTER_SERVICE_UUID_STR.isEmpty()) {
-            //过滤字符串为空，则不过滤设备
             return true;
         } else {
             if (parcelUuids == null) {
@@ -522,11 +554,9 @@ public class BLEScanner extends ScanCallback implements BackstageUtils.Backstage
      */
     private boolean recordFilters(byte[] scanRecord) {
         if (scanRecord == null) {
-            //广播包错误
             return false;
         }
         if (FILTER_RECORD.isEmpty()) {
-            //表示未设置过滤
             return true;
         }
 
@@ -548,8 +578,6 @@ public class BLEScanner extends ScanCallback implements BackstageUtils.Backstage
 
     /**
      * 发送蓝牙扫描到的数据
-     *
-     * @param bleDevice BLEDevice
      */
     private void sendDevData(@NotNull BLEDevice bleDevice) {
         for (BLEScanDeviceCallback scanDeviceCallback : bleScanDeviceCallbackList) {
@@ -563,7 +591,7 @@ public class BLEScanner extends ScanCallback implements BackstageUtils.Backstage
      * runnableStop
      */
     private final Runnable runnableStop = () -> {
-        LOGUtils.d("BLEScanner runnableStop  isNeedStop:" + isNeedStop);
+        logD("runnableStop  isNeedStop:" + isNeedStop);
         if (isNeedStop) {
             isScan(false, 3);
             for (BLEScanDeviceCallback scanDeviceCallback : bleScanDeviceCallbackList) {
@@ -585,57 +613,57 @@ public class BLEScanner extends ScanCallback implements BackstageUtils.Backstage
 
     /**
      * isScan
-     *
-     * @param scanOrStop ture开启扫描    false停止扫描
      */
     private void isScan(boolean scanOrStop, int code) {
         if (!BLEPermissionsUtils.checkPermission(Manifest.permission.BLUETOOTH_SCAN)) {
-            LOGUtils.e("BLEScanner isScan() BLUETOOTH_SCAN Permission false");
+            logE("isScan() BLUETOOTH_SCAN Permission false");
             return;
         }
-        LOGUtils.d("BLEScanner isScan  scanOrStop:" + scanOrStop + "  code:" + code);
+        logD("isScan  scanOrStop:" + scanOrStop + "  code:" + code);
         if (mBluetoothAdapter == null) {
             mBluetoothAdapter = BLEManager.getInstance().getBluetoothAdapter();
         }
-        if (mBluetoothLeScanner == null) {
+        if (mBluetoothLeScanner == null && mBluetoothAdapter != null) {
             mBluetoothLeScanner = mBluetoothAdapter.getBluetoothLeScanner();
         }
+        if (mBluetoothLeScanner == null) {
+            logE("mBluetoothLeScanner is null");
+            return;
+        }
+
         if (scanOrStop) {
-            LOGUtils.d("BLEScanner isScan isBackstage:" + BackstageUtils.getInstance().isBackstage());
             if (BackstageUtils.getInstance().isBackstage()) {
                 //App在后台
                 backstageChangeScanning = true;
             } else {
-                LOGUtils.i("BLEScanner BluetoothLeScanner.startScan()");
+                logI("BluetoothLeScanner.startScan()");
                 startTime = System.currentTimeMillis();
                 isScanning = true;
-                mBluetoothLeScanner.startScan(buildScanFilters(), buildScanSettings(), BLEScanner.this);
+                try {
+                    mBluetoothLeScanner.startScan(buildScanFilters(), buildScanSettings(), BLEScanner.this);
+                } catch (Exception e) {
+                    logE("BluetoothLeScanner.startScan() error! " + Log.getStackTraceString(e));
+                    isScanning = false;
+                }
             }
         } else {
             isScanning = false;
             backstageChangeScanning = false;
             try {
-                LOGUtils.i("BLEScanner BluetoothLeScanner.stopScan()");
+                logI("BluetoothLeScanner.stopScan()");
                 mBluetoothLeScanner.stopScan(BLEScanner.this);
             } catch (Exception e) {
-                e.printStackTrace();
+                logE("BluetoothLeScanner.stopScan() error! " + Log.getStackTraceString(e));
             }
         }
     }
 
     private ScanSettings buildScanSettings() {
         ScanSettings.Builder scanSettingBuilder = new ScanSettings.Builder();
-        //设置蓝牙LE扫描的扫描模式。
-        //使用最高占空比进行扫描。建议只在应用程序处于此模式时使用此模式在前台运行
         scanSettingBuilder.setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY);
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            //设置蓝牙LE扫描滤波器硬件匹配的匹配模式
-            //在主动模式下，即使信号强度较弱，hw也会更快地确定匹配.在一段时间内很少有目击/匹配。
             scanSettingBuilder.setMatchMode(ScanSettings.MATCH_MODE_AGGRESSIVE);
-
-            //设置蓝牙LE扫描的回调类型
-            //为每一个匹配过滤条件的蓝牙广告触发一个回调。如果没有过滤器是活动的，所有的广告包被报告
             scanSettingBuilder.setCallbackType(ScanSettings.CALLBACK_TYPE_ALL_MATCHES);
         }
         return scanSettingBuilder.build();
@@ -643,29 +671,20 @@ public class BLEScanner extends ScanCallback implements BackstageUtils.Backstage
 
     private List<ScanFilter> buildScanFilters() {
         List<ScanFilter> scanFilterList = new ArrayList<>();
-        // 通过服务 uuid 过滤自己要连接的设备   过滤器搜索GATT服务UUID
-        //这里创建一个空的过滤器
         ScanFilter.Builder scanFilterBuilder = new ScanFilter.Builder();
         scanFilterList.add(scanFilterBuilder.build());
         return scanFilterList;
     }
 
-    @Override
-    public void onBackstageChange(boolean isBackstage) {
-        LOGUtils.v("BLEScanner isBackstage:" + isBackstage + "  isScanning:" + isScanning + "  BackstageChangeScanning:" + backstageChangeScanning);
-        if (isBackstage) {
-            //App退到后台，停止搜索设备
-            backstageChangeScanning = isScanning;
-            if (isScanning) {
-                stopScan(3, false);
-                isBackstageStop = true;
-            }
-        } else {
-            //从后台回到前台
-            if (isBackstageStop) {
-                isBackstageStop = false;
-                startScan(false);
-            }
-        }
+    private static void logD(String msg) {
+        LOGUtils.d(TAG + " " + msg);
+    }
+
+    private static void logI(String msg) {
+        LOGUtils.i(TAG + " " + msg);
+    }
+
+    private static void logE(String msg) {
+        LOGUtils.e(TAG + " " + msg);
     }
 }
